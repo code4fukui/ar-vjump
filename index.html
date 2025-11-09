@@ -1,0 +1,238 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="icon" href="data:">
+<title>ar-vjump</title></head><body>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://code4fukui.github.io/three.js/build/three.module.js",
+    "three/addons/": "https://code4fukui.github.io/three.js/examples/jsm/",
+    "three/nodes": "https://code4fukui.github.io/three.js/examples/jsm/nodes/Nodes.js"
+  }
+}
+</script>
+<main><h1>ar-vjump</h1>
+</main>
+<style>
+main {
+  position: fixed;
+  top: 2em;
+  left: 2em;
+  background-color: rgba(0, 0, 0, .3);
+  padding: 1em;
+  color: white;
+}
+a {
+  color: white !important;
+}
+</style>
+
+<script type="module">
+import { THREE, scene, camera, renderer, ambientLight, directionalLight } from "https://code4fukui.github.io/egxr.js/egxr.js";
+import { loadGLTF } from "https://code4fukui.github.io/vr-beetle/loadGLTF.js";
+import * as SkeletonUtils from "three/addons/utils/SkeletonUtils.js";
+import { PCControl } from "https://code4fukui.github.io/vr-beetle/PCControl.js";
+
+// control
+const pcctrl = new PCControl(camera, renderer.domElement);
+
+// controller
+
+const pressedState = new Map(); // 立ち上がり/離し検出用
+
+function getXRSession() {
+  return renderer.xr.getSession();
+}
+
+const btna = "right:4";
+const btnb = "right:5";
+
+function updateButtons() { // todo: key buffer
+  const session = getXRSession();
+  if (!session) return;
+
+  let res = null;
+  for (const source of session.inputSources) {
+    if (!source.gamepad) continue;
+
+    const gp = source.gamepad;
+    const handedness = source.handedness; // "left" or "right"
+
+    gp.buttons.forEach((btn, index) => {
+      const key = handedness + ":" + index;
+      const prev = pressedState.get(key) || false;
+      const now = btn.pressed;
+
+      // 押しっぱなし
+      if (now) {
+        // console.log(key, "押されてる", btn.value);
+      }
+
+      // 押した瞬間
+      if (!prev && now) {
+        console.log("down", key);
+        // ここに処理を書く（ジャンプ、メニューなど）
+        res = key;
+      }
+
+      // 離した瞬間
+      if (prev && !now) {
+        console.log("up", key);
+      }
+
+      pressedState.set(key, now);
+    });
+
+    // スティック等の軸
+    // axes: [x, y, ...]
+    // 例: 左右移動 / 視点回転などに使える
+    // console.log(handedness, gp.axes);
+  }
+  return res;
+}
+
+// light
+ambientLight.intensity = 2.0; // 環境光（全体を均一に明るくする）
+directionalLight.intensity = 7.0; // 平行光
+directionalLight.position.set(2, 10, 1); // 上から光
+
+// text
+const createText = () => {
+  const cw = 1000;
+  const ch = 250;
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  ctx.font = '48px sans-serif';
+  ctx.fillStyle = 'white';
+  // ⬇️ 中央寄せ設定
+  ctx.textAlign = 'center';      // x方向の基準：中央
+  ctx.textBaseline = 'middle';   // y方向の基準：中央
+  //ctx.fillText('Hello Three.js!', 5, 50);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true });
+  //const material = new THREE.MeshBasicMaterial({ color: "#ff0000" });
+  const geometry = new THREE.PlaneGeometry(2, .5);
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.setText = (s) => {
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.fillText(s, cw / 2, ch / 2);
+    texture.needsUpdate = true;
+  };
+  return mesh;
+};
+
+const mesh = createText();
+mesh.position.set(0, 0, -1)
+scene.add(mesh);
+
+const debug = createText();
+debug.position.set(0, -0.3, -1)
+scene.add(debug);
+
+const isLookingDown = (deg = 45) => {
+  const forward = new THREE.Vector3();
+  camera.getWorldDirection(forward); // カメラの向いている方向が入る
+  const down = new THREE.Vector3(0, -1, 0); // 下方向ベクトル
+  const angle = forward.angleTo(down); // forward と down の角度を計算
+  const isLookingDown = angle < THREE.MathUtils.degToRad(deg); // 判定（例えば 45° 以下なら下向きとみなす）
+  return isLookingDown;
+};
+
+const isLookingForward = () => {
+  const forward = new THREE.Vector3();
+  camera.getWorldDirection(forward); // カメラの向いている方向が入る
+  const down = new THREE.Vector3(0, -1, 0); // 下方向ベクトル
+  const angle = THREE.MathUtils.radToDeg(forward.angleTo(down)); // forward と down の角度を計算
+  //setText(angle);
+  return angle >= 80 && angle <= 100;
+};
+
+const forwardBase = new THREE.Vector3();
+const setForwardBase = () => {
+  camera.getWorldDirection(forwardBase);
+};
+const isLookingBack = (deg = 90) => {
+  // カメラの向いている方向
+  const forward = new THREE.Vector3();
+  camera.getWorldDirection(forward);
+  const angle = forward.angleTo(forwardBase); // 角度を計算
+  const isLookingBack = angle > THREE.MathUtils.degToRad(deg); // しきい値：90°以上で後ろ向きと判定
+  return isLookingBack;
+};
+
+let state = 0;
+/*
+  0: 不定状態、静止待ち
+  1: 静止状態（正面を向く）
+  2: ジャンプ中
+  3: 判定
+*/
+
+let t2 = 0;
+let y0 = 0;
+let y1 = 0; // 記録
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const delta = clock.getDelta();
+  //models.forEach((m, idx) => m.mixer?.update(delta));
+  pcctrl.update(delta);
+  //silk.update(delta);
+  const t = clock.getElapsedTime();
+	renderer.render(scene, camera);
+  const key = updateButtons();
+  /*
+  if (key) {
+    debug.setText("key:" + key);
+  }
+  */
+
+  //setText(camera.position.y);
+
+  const cy = camera.position.y;
+  //debug.setText("s:" + state + " cy:" + cy.toFixed(2) + " y0:" + y0.toFixed(2) + " y1:" + y1.toFixed(2))
+
+  if (state == 0) {
+    mesh.setText("正面を向いて静止してください");
+    /*
+    if (isLookingForward()) {
+      const dt = t - t2;
+      if (dt > 1.0) { // 1秒静止で遷移
+        y0 = cy; // 静止位置記録
+        y1 = y0 + .1; // 最低10cm
+        t2 = t;
+        mesh.setText("垂直ジャンプしてください");
+        state = 1;
+      }
+    } else {
+      t2 = t;
+    }
+    */
+    if (key == btna) {
+      y0 = cy; // 静止位置記録
+      y1 = y0 + .05; // 最低5cm
+      t2 = t;
+      mesh.setText("垂直ジャンプしてください");
+      state = 1;
+    }
+  } else if (state == 1) {
+    if (cy > y1) {
+      y1 = cy;
+      const dy = ((y1 - y0) * 100).toFixed(1) + "cm";
+      mesh.setText("記録: " + dy);
+      t2 = t;
+    } else {
+      /*
+      if (t - t2 > 10.0) { // 10秒たったら戻す
+        state = 0;
+      }
+      */
+      if (key == btna) {
+        state = 0;
+      }
+    }
+  }
+});
+</script>
+</body></html>
